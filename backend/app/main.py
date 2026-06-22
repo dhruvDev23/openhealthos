@@ -1,5 +1,7 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from backend.app.worker import parse_file_in_background, celery_app
+import asyncio 
 
 app = FastAPI(
     title="ImmuCore",
@@ -28,3 +30,40 @@ def health_check():
 @app.get("/")
 def read_root():
     return {"message": "Welcome to ImmuCore! Your FastAPI server is running perfectly."}
+
+
+@app.post("/upload")
+def upload_files(file_path: str):
+    task = parse_file_in_background.delay(file_path)
+
+    return {
+        "message": "Processing data in background.",
+        "task_id": task.id
+    }
+
+
+@app.websocket("/ws/progress/{task_id}")
+async def progress_tracker(websocket: WebSocket, task_id: str):
+    # Accept the incoming connection from the browser
+    await websocket.accept()
+    
+    # Poll Celery for the task status
+    while True:
+        task = celery_app.AsyncResult(task_id)
+        
+        if task.state == 'PENDING':
+            await websocket.send_text("Task is pending/waiting in the queue...")
+        elif task.state == 'PROGRESS':
+            # task.info contains the metadata we sent in self.update_state()
+            await websocket.send_text(task.info.get('message', 'Parsing in progress...'))
+        elif task.state == 'SUCCESS':
+            await websocket.send_text("Parsing is 100% complete!")
+            break
+        elif task.state == 'FAILURE':
+            await websocket.send_text(f"Task Failed: {str(task.info)}")
+            break
+            
+        await asyncio.sleep(0.5)
+        
+    # Close the connection once the task is done
+    await websocket.close()
