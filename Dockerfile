@@ -1,4 +1,4 @@
-# Lightweight lightweight python environment
+# Lightweight python environment
 FROM python:3.10-slim
 
 # Set environment variables
@@ -8,14 +8,12 @@ ENV PYTHONUNBUFFERED=1
 # Set working directory inside the container
 WORKDIR /app
 
-# Copy package configuration file to working directory inside container
-COPY pyproject.toml /app
-
-# Install dependencies inside the container
-RUN pip install --no-cache-dir redis sqlalchemy uvicorn fastapi
-
-# Copy the backend code
+# Copy package configuration and backend code
+COPY pyproject.toml /app/
 COPY backend /app/backend
+
+# Install dependencies from pyproject.toml
+RUN pip install --no-cache-dir .
 
 EXPOSE 8000
 

@@ -1,11 +1,19 @@
-version: '3.8'
-
 services:
 
     web:
         build: .
         ports:
             - "8000:8000"
+        volumes:
+            - ./backend:/app/backend
+        environment:
+            - REDIS_URL=redis://redis:6379/0
+        depends_on:
+            - redis
+
+    celery-worker:
+        build: .
+        command: celery -A backend.app.core.celery_app worker --loglevel=info
         volumes:
             - ./backend:/app/backend
         environment:
