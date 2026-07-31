@@ -1,12 +1,7 @@
-"""
-ImmuCore FastAPI Server
------------------------
-Main entry point for the FastAPI application, providing the core endpoints
-and WebSocket connections for real-time progress updates.
-"""
-
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from backend.app.worker import parse_file_in_background, celery_app
+import asyncio 
 
 from backend.app.core.models import init_db
 
@@ -46,40 +41,38 @@ def read_root():
     return {"message": "Welcome to ImmuCore! Your FastAPI server is running perfectly."}
 
 
-# ---------------------------------------------------------------------------
-# WebSocket – real-time ingestion progress
-# ---------------------------------------------------------------------------
-class ConnectionManager:
-    """Manage active WebSocket connections for progress updates."""
+@app.post("/upload")
+def upload_files(file_path: str):
+    task = parse_file_in_background.delay(file_path)
 
-    def __init__(self):
-        self.active_connections: list[WebSocket] = []
-
-    async def connect(self, websocket: WebSocket):
-        await websocket.accept()
-        self.active_connections.append(websocket)
-
-    def disconnect(self, websocket: WebSocket):
-        self.active_connections.remove(websocket)
-
-    async def broadcast(self, message: dict):
-        for connection in self.active_connections:
-            try:
-                await connection.send_json(message)
-            except Exception:
-                pass
+    return {
+        "message": "Processing data in background.",
+        "task_id": task.id
+    }
 
 
-ws_manager = ConnectionManager()
-
-
-@app.websocket("/ws/progress")
-async def websocket_progress(websocket: WebSocket):
-    await ws_manager.connect(websocket)
-    try:
-        while True:
-            data = await websocket.receive_text()
-            # Echo back for keep-alive; real progress is pushed by tasks
-            await websocket.send_json({"type": "ack", "data": data})
-    except WebSocketDisconnect:
-        ws_manager.disconnect(websocket)
+@app.websocket("/ws/progress/{task_id}")
+async def progress_tracker(websocket: WebSocket, task_id: str):
+    # Accept the incoming connection from the browser
+    await websocket.accept()
+    
+    # Poll Celery for the task status
+    while True:
+        task = celery_app.AsyncResult(task_id)
+        
+        if task.state == 'PENDING':
+            await websocket.send_text("Task is pending/waiting in the queue...")
+        elif task.state == 'PROGRESS':
+            # task.info contains the metadata we sent in self.update_state()
+            await websocket.send_text(task.info.get('message', 'Parsing in progress...'))
+        elif task.state == 'SUCCESS':
+            await websocket.send_text("Parsing is 100% complete!")
+            break
+        elif task.state == 'FAILURE':
+            await websocket.send_text(f"Task Failed: {str(task.info)}")
+            break
+            
+        await asyncio.sleep(0.5)
+        
+    # Close the connection once the task is done
+    await websocket.close()

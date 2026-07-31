@@ -31,133 +31,64 @@ def _parse_apple_date(date_str: Optional[str]) -> Optional[datetime]:
         return None
 
 
-def parse_apple_health_xml(file_path: str, db_session=None) -> dict:
-    """
-    Parse an Apple Health export.xml and insert records into the database.
-
-    Returns a dict of counts: {activities, sleep_sessions, hrv_readings, body_metrics}
-    """
+def parse_apple_health_xml(file_path, progress_callback=None):
+    if progress_callback:
+        progress_callback("Opening XML file...")
+    print(f"Opening XML file: {file_path}...")
     tree = ET.parse(file_path)
     root = tree.getroot()
 
-    own_session = db_session is None
-    if own_session:
-        db_session = SessionLocal()
+    if progress_callback:
+        progress_callback("Extracting Records...")
+    print("Extracting Records...")
+    
+    records = root.findall('Record')
+    total_records = len(records)
+    for i, record in enumerate(records):
+        record_type = record.get('type')
+        if record_type == "HKQuantityTypeIdentifierStepCount":
+            source = record.get('sourceName')
+            value = record.get('value')
+            date = record.get('startDate')
+            print(f"Found Steps: {value} steps on {date} from {source}")
+            
+        # Report progress periodically
+        if progress_callback and i % 1000 == 0 and i > 0:
+            progress_callback(f"Parsed {i} out of {total_records} records...")
 
-    counts = {
-        "activities": 0,
-        "sleep_sessions": 0,
-        "hrv_readings": 0,
-        "body_metrics": 0,
-    }
+    if progress_callback:
+        progress_callback("Extracting Workouts...")
+    print("\nExtracting Workouts...")
+    
+    workouts = root.findall('Workout')
+    total_workouts = len(workouts)
+    for i, workout in enumerate(workouts):
+        activity_type = workout.get('workoutActivityType')
+        duration = workout.get('duration')
+        source = workout.get('sourceName')
+        print(f"Found Workout: {activity_type} for {duration} mins from {source}")
+        
+        # Report progress periodically
+        if progress_callback and i % 100 == 0 and i > 0:
+            progress_callback(f"Parsed {i} out of {total_workouts} workouts...")
 
-    try:
-        # --- HKQuantityType & HKCategoryType Records ---
-        for record in root.findall("Record"):
-            record_type = record.get("type", "")
-            source = record.get("sourceName", "Apple Health")
-            value = record.get("value")
-            start = _parse_apple_date(record.get("startDate"))
+def unzip_and_parse(zip_path, extract_to, progress_callback=None):
+    if progress_callback:
+        progress_callback("Unzipping file...")
+    print(f"Unzipping {zip_path} to {extract_to}...")
+    
+    with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+        zip_ref.extract('apple_health_export/export.xml', extract_to)
 
-            if not start:
-                continue
+    extracted_xml_path = os.path.join(extract_to, 'apple_health_export/export.xml')
+    parse_apple_health_xml(extracted_xml_path, progress_callback)
 
-            # Steps → Activity (walking)
-            if record_type == "HKQuantityTypeIdentifierStepCount" and value:
-                db_session.add(
-                    Activity(
-                        source=source,
-                        activity_type="walking",
-                        duration=float(value),  # step count stored as duration proxy
-                    )
-                )
-                counts["activities"] += 1
-
-            # HRV SDNN → HrvReadings
-            elif (
-                record_type == "HKQuantityTypeIdentifierHeartRateVariabilitySDNN"
-                and value
-            ):
-                db_session.add(
-                    HrvReadings(
-                        source=source,
-                        time_stamps=start,
-                        beat_intervals=float(value),
-                    )
-                )
-                counts["hrv_readings"] += 1
-
-            # Resting Heart Rate → BodyMetric
-            elif record_type == "HKQuantityTypeIdentifierRestingHeartRate" and value:
-                db_session.add(
-                    BodyMetric(
-                        source=source,
-                        resting_hr=float(value),
-                    )
-                )
-                counts["body_metrics"] += 1
-
-            # VO2Max → BodyMetric
-            elif record_type == "HKQuantityTypeIdentifierVO2Max" and value:
-                db_session.add(
-                    BodyMetric(
-                        source=source,
-                        vo2max=float(value),
-                    )
-                )
-                counts["body_metrics"] += 1
-
-            # Sleep Analysis → SleepSession
-            elif record_type == "HKCategoryTypeIdentifierSleepAnalysis":
-                end = _parse_apple_date(record.get("endDate"))
-                if end:
-                    duration_hrs = (end - start).total_seconds() / 3600.0
-                    db_session.add(
-                        SleepSession(
-                            source=source,
-                            start_time=start,
-                            end_time=end,
-                            sleep_duration=duration_hrs,
-                        )
-                    )
-                    counts["sleep_sessions"] += 1
-
-        # --- HKWorkout Records ---
-        for workout in root.findall("Workout"):
-            activity_type = workout.get("workoutActivityType", "Unknown")
-            duration_val = workout.get("duration")
-            source = workout.get("sourceName", "Apple Health")
-
-            if duration_val:
-                db_session.add(
-                    Activity(
-                        source=source,
-                        activity_type=activity_type,
-                        duration=float(duration_val),
-                    )
-                )
-                counts["activities"] += 1
-
-        db_session.commit()
-    except Exception:
-        db_session.rollback()
-        raise
-    finally:
-        if own_session:
-            db_session.close()
-
-    return counts
-
-
-def unzip_and_parse(zip_path: str, extract_to: str, db_session=None) -> dict:
-    """Unzip an Apple Health export and parse the XML inside."""
-    os.makedirs(extract_to, exist_ok=True)
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        zf.extract("apple_health_export/export.xml", extract_to)
-
-    xml_path = os.path.join(extract_to, "apple_health_export", "export.xml")
-    return parse_apple_health_xml(xml_path, db_session)
-
+def create_dummy_zip_if_missing(zip_path, xml_source_path):
+    if not os.path.exists(zip_path):
+        print(f"No zip found. Auto-creating a test zip at {zip_path}...")
+        os.makedirs(os.path.dirname(zip_path), exist_ok=True)
+        with zipfile.ZipFile(zip_path, 'w') as zip_ref:
+            zip_ref.write(xml_source_path, 'apple_health_export/export.xml')
 
 if __name__ == "__main__":
     init_db()

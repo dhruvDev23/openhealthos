@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>ImmuCore Celery Tracker</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 40px auto; padding: 20px; background-color: #f9fafb; color: #111827; }
+        .card { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1); }
+        button { background-color: #3b82f6; color: white; padding: 10px 15px; border: none; border-radius: 6px; cursor: pointer; font-size: 16px; width: 100%; margin-bottom: 20px;}
+        button:hover { background-color: #2563eb; }
+        #log { background: #1f2937; color: #10b981; padding: 15px; border-radius: 6px; font-family: monospace; height: 300px; overflow-y: auto; white-space: pre-wrap; margin-top: 10px;}
+        .status { font-weight: bold; margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h2>Apple Health Background Sync</h2>
+        <p>This will trigger Celery to parse your dummy Apple Health zip file in the background.</p>
+        
+        <button onclick="startUpload()">Start Parsing & Watch Progress</button>
+        
+        <div class="status" id="status">Status: Waiting to start...</div>
+        <div id="log"></div>
+    </div>
+
+    <script>
+        function logMessage(msg) {
+            const logEl = document.getElementById('log');
+            logEl.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+            logEl.scrollTop = logEl.scrollHeight;
+        }
+
+        function setStatus(msg) {
+            document.getElementById('status').textContent = `Status: ${msg}`;
+        }
+
+        async function startUpload() {
+            logMessage("Sending POST request to FastAPI /upload...");
+            
+            // Adjust this path if your test zip is located elsewhere
+            const testFilePath = "../test_data/export.zip";
+            
+            try {
+                const response = await fetch(`http://localhost:8000/upload?file_path=${encodeURIComponent(testFilePath)}`, {
+                    method: 'POST'
+                });
+                
+                const data = await response.json();
+                
+                if (data.task_id) {
+                    logMessage(`Success! Celery Task ID created: ${data.task_id}`);
+                    connectWebSocket(data.task_id);
+                } else {
+                    logMessage("Error: Did not receive a task_id from the server.");
+                }
+            } catch (err) {
+                logMessage(`Fetch Error: Make sure your FastAPI server is running on port 8000. ${err}`);
+            }
+        }
+
+        function connectWebSocket(taskId) {
+            setStatus("Connecting to WebSocket...");
+            const ws = new WebSocket(`ws://localhost:8000/ws/progress/${taskId}`);
+
+            ws.onopen = function() {
+                setStatus("WebSocket Connected. Waiting for Celery updates...");
+                logMessage("--- WebSocket Connection Opened ---");
+            };
+
+            ws.onmessage = function(event) {
+                logMessage(`Celery says: ${event.data}`);
+                
+                if (event.data === "Parsing is 100% complete!") {
+                    setStatus("Complete!");
+                }
+            };
+
+            ws.onclose = function() {
+                setStatus("WebSocket Closed.");
+                logMessage("--- WebSocket Connection Closed ---");
+            };
+
+            ws.onerror = function(err) {
+                logMessage(`WebSocket Error observed.`);
+            };
+        }
+    </script>
+</body>
+</html>
